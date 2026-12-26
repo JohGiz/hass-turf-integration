@@ -208,9 +208,24 @@ def test_region_chat_and_mention_sensors():
     ]
     coord = FakeCoordinator(data=feed)
 
-    chat_sensor = TurfRegionChatSensor(coord, "Alice", "Stockholm")
+    chat_sensor = TurfRegionChatSensor(coord, "Alice", "Stockholm", "se")
     assert chat_sensor.native_value == "TurfBuddy: Hej alla i Stockholm!"
+    assert chat_sensor.extra_state_attributes["scope"] == "region"
     assert len(chat_sensor.extra_state_attributes["messages"]) == 1
+
+    # Fallback to country / global when player's region has no messages
+    feed_no_region = [
+        {
+            "type": "chat",
+            "time": "2026-12-26T19:50:00+0000",
+            "message": "Skåne här!",
+            "region": {"name": "Skåne"},
+            "sender": {"name": "SouthTurfer", "country": "se"},
+        },
+    ]
+    country_chat = TurfRegionChatSensor(FakeCoordinator(data=feed_no_region), "Alice", "Gotland", "se")
+    assert country_chat.native_value == "SouthTurfer: Skåne här!"
+    assert country_chat.extra_state_attributes["scope"] == "country"
 
     mention_sensor = TurfChatMentionSensor(coord, "Alice")
     mention_sensor._handle_coordinator_update()  # baseline

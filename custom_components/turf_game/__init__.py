@@ -142,8 +142,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry_data["rounds_coordinator"] = domain_data["rounds_coordinator"]
 
     user_region = None
+    user_country = None
     if isinstance(user_coordinator.data, dict):
         user_region = user_coordinator.data.get("region", {}).get("name")
+        user_country = user_coordinator.data.get("country")
 
     if user_region:
         async def async_update_region_top():
@@ -163,6 +165,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await region_top_coordinator.async_refresh()
         entry_data["region_top_coordinator"] = region_top_coordinator
         entry_data["user_region"] = user_region
+    if user_country:
+        entry_data["user_country"] = user_country
 
     watched_zones = _parse_csv(
         entry.options.get("watched_zones", entry.data.get("watched_zones", ""))

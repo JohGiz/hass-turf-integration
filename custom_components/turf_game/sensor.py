@@ -149,8 +149,11 @@ async def async_setup_entry(
 
     chat_feed_coordinator = entry_data.get("chat_feed_coordinator")
     user_region = entry_data.get("user_region")
+    user_country = entry_data.get("user_country")
     if chat_feed_coordinator:
-        sensors.append(TurfRegionChatSensor(chat_feed_coordinator, turfname, user_region))
+        sensors.append(
+            TurfRegionChatSensor(chat_feed_coordinator, turfname, user_region, user_country)
+        )
         sensors.append(TurfChatMentionSensor(chat_feed_coordinator, turfname))
 
     rounds_coordinator = entry_data.get("rounds_coordinator")
@@ -601,40 +604,57 @@ class TurfPlayerTakeoverSensor(CoordinatorEntity, SensorEntity):
 
 
 class TurfRegionChatSensor(CoordinatorEntity, SensorEntity):
-    """Sensor som visar senaste chattmeddelandet i spelarens region."""
+    """Sensor som visar senaste chattmeddelandet i spelarens region (med land/global fallback)."""
 
-    def __init__(self, coordinator, turfname: str, region_name: str | None) -> None:
+    def __init__(
+        self,
+        coordinator,
+        turfname: str,
+        region_name: str | None,
+        country_code: str | None = None,
+    ) -> None:
         super().__init__(coordinator)
         self.turfname = turfname
         self.region_name = region_name
+        self.country_code = country_code
         self._attr_name = f"Turf Region Chat {turfname}"
         self._attr_unique_id = f"turf_region_chat_{turfname.lower()}"
         self._attr_icon = "mdi:chat"
 
-    def _filtered_messages(self) -> list[dict[str, Any]]:
+    @staticmethod
+    def _format_message(item: dict[str, Any]) -> dict[str, Any]:
+        sender_obj = item.get("sender") or {}
+        return {
+            "sender": sender_obj.get("name", "Okänd"),
+            "message": item.get("message", ""),
+            "time": item.get("time", ""),
+            "region": (item.get("region") or {}).get("name", ""),
+            "country": sender_obj.get("country", ""),
+        }
+
+    def _filtered_messages(self) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
         data = self.coordinator.data
         if not data or not isinstance(data, list):
-            return []
-        region_lower = self.region_name.lower() if self.region_name else None
-        result: list[dict[str, Any]] = []
-        for item in data:
-            if not isinstance(item, dict):
-                continue
-            item_region = (item.get("region") or {}).get("name", "")
-            if region_lower and item_region.lower() != region_lower:
-                continue
-            sender = (item.get("sender") or {}).get("name", "Okänd")
-            result.append({
-                "sender": sender,
-                "message": item.get("message", ""),
-                "time": item.get("time", ""),
-                "region": item_region,
-            })
-        return result
+            return ("region", [], [])
+
+        all_messages = [self._format_message(item) for item in data if isinstance(item, dict)]
+        if self.region_name:
+            region_lower = self.region_name.lower()
+            region_msgs = [m for m in all_messages if m["region"].lower() == region_lower]
+            if region_msgs:
+                return ("region", region_msgs, all_messages)
+
+        if self.country_code:
+            country_lower = self.country_code.lower()
+            country_msgs = [m for m in all_messages if m["country"].lower() == country_lower]
+            if country_msgs:
+                return ("country", country_msgs, all_messages)
+
+        return ("global", all_messages, all_messages)
 
     @property
     def native_value(self):
-        messages = self._filtered_messages()
+        _, messages, _ = self._filtered_messages()
         if not messages:
             return "Inga meddelanden"
         latest = messages[0]
@@ -642,16 +662,18 @@ class TurfRegionChatSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        messages = self._filtered_messages()
+        scope, messages, all_messages = self._filtered_messages()
         if not messages:
-            return {"region": self.region_name, "messages": []}
+            return {"region": self.region_name, "scope": scope, "messages": [], "global_messages": []}
         latest = messages[0]
         return {
             "region": latest["region"] or self.region_name,
+            "scope": scope,
             "sender": latest["sender"],
             "message": latest["message"],
             "time": latest["time"],
             "messages": messages[:10],
+            "global_messages": all_messages[:10],
         }
 
 
