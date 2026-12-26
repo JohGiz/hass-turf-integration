@@ -96,6 +96,11 @@ class TurfApiClient:
         data = await self._request("GET", "/feeds/takeover", params=params)
         return data if isinstance(data, list) else []
 
+    async def async_get_chat_feed(self) -> list[dict[str, Any]]:
+        """Fetch recent chat messages feed."""
+        data = await self._request("GET", "/feeds/chat")
+        return data if isinstance(data, list) else []
+
     async def async_get_rounds(self) -> list[dict[str, Any]]:
         """Fetch current/upcoming round metadata."""
         data = await self._request("GET", "/rounds")

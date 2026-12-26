@@ -3,10 +3,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from custom_components.turf_game.binary_sensor import TurfZoneOwnedBinarySensor
 from custom_components.turf_game.sensor import (
     TurfBlockTimeSensor,
+    TurfChatMentionSensor,
     TurfMedalsSensor,
     TurfPlayerTakeoverSensor,
+    TurfRegionChatSensor,
     TurfRegionLeaderSensor,
     TurfRoundEndSensor,
     TurfRoundPointsSensor,
@@ -151,3 +154,80 @@ def test_region_leader_sensor_computes_gap_and_place():
     assert attrs["points_to_leader"] == 18000
     assert attrs["player_region_place"] == 2
     assert len(attrs["top_players"]) == 2
+
+
+def test_zone_owned_binary_sensor_exposes_map_coordinates():
+    zone_data = {
+        "Plattan": {
+            "name": "Plattan",
+            "latitude": 59.33,
+            "longitude": 18.06,
+            "currentOwner": {"name": "Alice"},
+            "pointsPerHour": 9,
+            "takeoverPoints": 185,
+            "dateLastTaken": "2026-12-26T18:00:00+0000",
+        },
+        "Centralen": {
+            "name": "Centralen",
+            "latitude": 59.331,
+            "longitude": 18.059,
+            "currentOwner": {"name": "Rival"},
+        },
+    }
+    coord = FakeCoordinator(data=zone_data)
+
+    owned = TurfZoneOwnedBinarySensor(coord, "Plattan", "Alice")
+    not_owned = TurfZoneOwnedBinarySensor(coord, "Centralen", "Alice")
+
+    assert owned.is_on is True
+    assert owned.icon == "mdi:map-marker-check"
+    assert owned.extra_state_attributes["latitude"] == 59.33
+    assert owned.extra_state_attributes["longitude"] == 18.06
+
+    assert not_owned.is_on is False
+    assert not_owned.icon == "mdi:map-marker-alert"
+    assert not_owned.extra_state_attributes["current_owner"] == "Rival"
+
+
+def test_region_chat_and_mention_sensors():
+    feed = [
+        {
+            "type": "chat",
+            "time": "2026-12-26T20:00:00+0000",
+            "message": "Hej alla i Stockholm!",
+            "region": {"name": "Stockholm"},
+            "sender": {"name": "TurfBuddy"},
+        },
+        {
+            "type": "chat",
+            "time": "2026-12-26T19:50:00+0000",
+            "message": "Skåne här!",
+            "region": {"name": "Skåne"},
+            "sender": {"name": "SouthTurfer"},
+        },
+    ]
+    coord = FakeCoordinator(data=feed)
+
+    chat_sensor = TurfRegionChatSensor(coord, "Alice", "Stockholm")
+    assert chat_sensor.native_value == "TurfBuddy: Hej alla i Stockholm!"
+    assert len(chat_sensor.extra_state_attributes["messages"]) == 1
+
+    mention_sensor = TurfChatMentionSensor(coord, "Alice")
+    mention_sensor._handle_coordinator_update()  # baseline
+    assert mention_sensor.native_value == "Inga omnämnanden"
+    assert mention_sensor.extra_state_attributes["new_mentions_count"] == 0
+
+    coord.data = [
+        {
+            "type": "chat",
+            "time": "2026-12-26T20:05:00+0000",
+            "message": "Bra jobbat Alice!",
+            "region": {"name": "Stockholm"},
+            "sender": {"name": "TurfBuddy"},
+        },
+        *feed,
+    ]
+    mention_sensor._handle_coordinator_update()
+    assert mention_sensor.native_value == "TurfBuddy: Bra jobbat Alice!"
+    assert mention_sensor.extra_state_attributes["new_mentions_count"] == 1
+    assert mention_sensor.extra_state_attributes["sender"] == "TurfBuddy"

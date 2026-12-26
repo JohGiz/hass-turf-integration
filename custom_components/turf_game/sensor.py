@@ -147,13 +147,18 @@ async def async_setup_entry(
     if takeover_feed_coordinator:
         sensors.append(TurfPlayerTakeoverSensor(takeover_feed_coordinator, turfname))
 
+    chat_feed_coordinator = entry_data.get("chat_feed_coordinator")
+    user_region = entry_data.get("user_region")
+    if chat_feed_coordinator:
+        sensors.append(TurfRegionChatSensor(chat_feed_coordinator, turfname, user_region))
+        sensors.append(TurfChatMentionSensor(chat_feed_coordinator, turfname))
+
     rounds_coordinator = entry_data.get("rounds_coordinator")
     if rounds_coordinator and not domain_data.get("round_sensor_added"):
         domain_data["round_sensor_added"] = True
         sensors.append(TurfRoundEndSensor(rounds_coordinator))
 
     region_top_coordinator = entry_data.get("region_top_coordinator")
-    user_region = entry_data.get("user_region")
     if region_top_coordinator and user_region:
         sensors.append(
             TurfRegionLeaderSensor(region_top_coordinator, user_coordinator, turfname, user_region)
@@ -593,6 +598,132 @@ class TurfPlayerTakeoverSensor(CoordinatorEntity, SensorEntity):
             **self._last_event,
             "recent_events": self._recent_events,
         }
+
+
+class TurfRegionChatSensor(CoordinatorEntity, SensorEntity):
+    """Sensor som visar senaste chattmeddelandet i spelarens region."""
+
+    def __init__(self, coordinator, turfname: str, region_name: str | None) -> None:
+        super().__init__(coordinator)
+        self.turfname = turfname
+        self.region_name = region_name
+        self._attr_name = f"Turf Region Chat {turfname}"
+        self._attr_unique_id = f"turf_region_chat_{turfname.lower()}"
+        self._attr_icon = "mdi:chat"
+
+    def _filtered_messages(self) -> list[dict[str, Any]]:
+        data = self.coordinator.data
+        if not data or not isinstance(data, list):
+            return []
+        region_lower = self.region_name.lower() if self.region_name else None
+        result: list[dict[str, Any]] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            item_region = (item.get("region") or {}).get("name", "")
+            if region_lower and item_region.lower() != region_lower:
+                continue
+            sender = (item.get("sender") or {}).get("name", "Okänd")
+            result.append({
+                "sender": sender,
+                "message": item.get("message", ""),
+                "time": item.get("time", ""),
+                "region": item_region,
+            })
+        return result
+
+    @property
+    def native_value(self):
+        messages = self._filtered_messages()
+        if not messages:
+            return "Inga meddelanden"
+        latest = messages[0]
+        return f"{latest['sender']}: {latest['message']}"[:255]
+
+    @property
+    def extra_state_attributes(self):
+        messages = self._filtered_messages()
+        if not messages:
+            return {"region": self.region_name, "messages": []}
+        latest = messages[0]
+        return {
+            "region": latest["region"] or self.region_name,
+            "sender": latest["sender"],
+            "message": latest["message"],
+            "time": latest["time"],
+            "messages": messages[:10],
+        }
+
+
+class TurfChatMentionSensor(CoordinatorEntity, SensorEntity):
+    """Sensor som visar när någon nämner spelaren i Turf-chatten."""
+
+    def __init__(self, coordinator, turfname: str) -> None:
+        super().__init__(coordinator)
+        self.turfname = turfname
+        self._attr_name = f"Turf Chat Mentions {turfname}"
+        self._attr_unique_id = f"turf_chat_mentions_{turfname.lower()}"
+        self._attr_icon = "mdi:at"
+        self._first_update_done: bool = False
+        self._seen_keys: set[tuple[str, str, str]] = set()
+        self._new_mentions: list[dict[str, Any]] = []
+        self._last_mention: dict[str, Any] | None = None
+
+    def _matching_mentions(self) -> list[dict[str, Any]]:
+        data = self.coordinator.data
+        if not data or not isinstance(data, list):
+            return []
+        player_lower = self.turfname.lower()
+        mentions: list[dict[str, Any]] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            sender = (item.get("sender") or {}).get("name", "")
+            message = item.get("message", "")
+            if sender.lower() == player_lower:
+                continue
+            if player_lower not in message.lower():
+                continue
+            mentions.append({
+                "sender": sender or "Okänd",
+                "message": message,
+                "time": item.get("time", ""),
+                "region": (item.get("region") or {}).get("name", ""),
+            })
+        return mentions
+
+    def _handle_coordinator_update(self) -> None:
+        all_mentions = self._matching_mentions()
+        keys = {(m["time"], m["sender"], m["message"]) for m in all_mentions}
+        if not self._first_update_done:
+            self._first_update_done = True
+            self._seen_keys = keys
+            self._new_mentions = []
+        else:
+            self._new_mentions = [
+                m for m in all_mentions
+                if (m["time"], m["sender"], m["message"]) not in self._seen_keys
+            ]
+            self._seen_keys.update(keys)
+            if self._new_mentions:
+                self._last_mention = self._new_mentions[0]
+        super()._handle_coordinator_update()
+
+    @property
+    def native_value(self):
+        if not self._last_mention:
+            return "Inga omnämnanden"
+        return f"{self._last_mention['sender']}: {self._last_mention['message']}"[:255]
+
+    @property
+    def extra_state_attributes(self):
+        base = {
+            "new_mentions": self._new_mentions,
+            "new_mentions_count": len(self._new_mentions),
+        }
+        if self._last_mention:
+            base.update(self._last_mention)
+        return base
 
 
 class TurfRoundEndSensor(CoordinatorEntity, SensorEntity):

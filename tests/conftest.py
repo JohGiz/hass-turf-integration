@@ -23,6 +23,7 @@ def _install_stub_homeassistant() -> None:
     homeassistant = types.ModuleType("homeassistant")
     const = types.ModuleType("homeassistant.const")
     components = types.ModuleType("homeassistant.components")
+    components_binary_sensor = types.ModuleType("homeassistant.components.binary_sensor")
     components_sensor = types.ModuleType("homeassistant.components.sensor")
     config_entries = types.ModuleType("homeassistant.config_entries")
     core = types.ModuleType("homeassistant.core")
@@ -30,6 +31,9 @@ def _install_stub_homeassistant() -> None:
     helpers_aiohttp_client = types.ModuleType("homeassistant.helpers.aiohttp_client")
     helpers_entity_platform = types.ModuleType("homeassistant.helpers.entity_platform")
     helpers_update_coordinator = types.ModuleType("homeassistant.helpers.update_coordinator")
+
+    class BinarySensorEntity:
+        """Stand-in for homeassistant.components.binary_sensor.BinarySensorEntity."""
 
     class SensorEntity:
         """Stand-in for homeassistant.components.sensor.SensorEntity."""
@@ -44,6 +48,7 @@ def _install_stub_homeassistant() -> None:
 
     class Platform:
         SENSOR = "sensor"
+        BINARY_SENSOR = "binary_sensor"
 
     class ConfigEntry:
         """Stand-in for homeassistant.config_entries.ConfigEntry."""
@@ -84,6 +89,7 @@ def _install_stub_homeassistant() -> None:
             """No-op: the real version requires an attached hass instance."""
 
     const.Platform = Platform
+    components_binary_sensor.BinarySensorEntity = BinarySensorEntity
     components_sensor.SensorEntity = SensorEntity
     components_sensor.SensorDeviceClass = SensorDeviceClass
     components_sensor.SensorStateClass = SensorStateClass
@@ -98,6 +104,7 @@ def _install_stub_homeassistant() -> None:
     sys.modules["homeassistant"] = homeassistant
     sys.modules["homeassistant.const"] = const
     sys.modules["homeassistant.components"] = components
+    sys.modules["homeassistant.components.binary_sensor"] = components_binary_sensor
     sys.modules["homeassistant.components.sensor"] = components_sensor
     sys.modules["homeassistant.config_entries"] = config_entries
     sys.modules["homeassistant.core"] = core

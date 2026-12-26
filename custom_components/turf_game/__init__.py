@@ -16,8 +16,8 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-# Lista över vilka plattformar denna integration stöder (just nu bara sensorer)
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+# Lista över vilka plattformar denna integration stöder
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR]
 
 SCAN_INTERVAL = timedelta(minutes=5)
 REGION_TOP_INTERVAL = timedelta(minutes=15)
@@ -102,6 +102,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         domain_data["takeover_feed_coordinator"] = takeover_feed_coordinator
 
     entry_data["takeover_feed_coordinator"] = domain_data["takeover_feed_coordinator"]
+
+    if "chat_feed_coordinator" not in domain_data:
+        async def async_update_chat_feed():
+            try:
+                return await api.async_get_chat_feed()
+            except TurfApiError as err:
+                raise UpdateFailed(f"Kunde inte uppdatera Turf chat feed: {err}") from err
+
+        chat_feed_coordinator = DataUpdateCoordinator(
+            hass,
+            _LOGGER,
+            name="turf_chat_feed",
+            update_method=async_update_chat_feed,
+            update_interval=SCAN_INTERVAL,
+        )
+        await chat_feed_coordinator.async_refresh()
+        domain_data["chat_feed_coordinator"] = chat_feed_coordinator
+
+    entry_data["chat_feed_coordinator"] = domain_data["chat_feed_coordinator"]
 
     if "rounds_coordinator" not in domain_data:
         async def async_update_rounds():
@@ -201,6 +220,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not entries:
             domain_data.pop("zone_feed_coordinator", None)
             domain_data.pop("takeover_feed_coordinator", None)
+            domain_data.pop("chat_feed_coordinator", None)
             domain_data.pop("rounds_coordinator", None)
             domain_data.pop("api_client", None)
             domain_data.pop("round_sensor_added", None)
