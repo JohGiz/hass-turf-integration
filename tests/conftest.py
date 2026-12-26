@@ -36,6 +36,11 @@ def _install_stub_homeassistant() -> None:
 
     class SensorStateClass:
         MEASUREMENT = "measurement"
+        TOTAL_INCREASING = "total_increasing"
+
+    class SensorDeviceClass:
+        DURATION = "duration"
+        TIMESTAMP = "timestamp"
 
     class Platform:
         SENSOR = "sensor"
@@ -80,6 +85,7 @@ def _install_stub_homeassistant() -> None:
 
     const.Platform = Platform
     components_sensor.SensorEntity = SensorEntity
+    components_sensor.SensorDeviceClass = SensorDeviceClass
     components_sensor.SensorStateClass = SensorStateClass
     config_entries.ConfigEntry = ConfigEntry
     core.HomeAssistant = HomeAssistant
@@ -101,4 +107,30 @@ def _install_stub_homeassistant() -> None:
     sys.modules["homeassistant.helpers.update_coordinator"] = helpers_update_coordinator
 
 
+def _install_stub_aiohttp() -> None:
+    try:
+        import aiohttp  # noqa: F401
+        return
+    except ModuleNotFoundError:
+        pass
+
+    aiohttp = types.ModuleType("aiohttp")
+
+    class ClientError(Exception):
+        """Stand-in for aiohttp.ClientError."""
+
+    class ClientTimeout:
+        def __init__(self, total=None) -> None:
+            self.total = total
+
+    class ClientSession:
+        """Stand-in for aiohttp.ClientSession."""
+
+    aiohttp.ClientError = ClientError
+    aiohttp.ClientTimeout = ClientTimeout
+    aiohttp.ClientSession = ClientSession
+    sys.modules["aiohttp"] = aiohttp
+
+
+_install_stub_aiohttp()
 _install_stub_homeassistant()

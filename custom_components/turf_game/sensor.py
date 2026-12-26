@@ -1,9 +1,12 @@
 """Platform for sensor integration."""
 from __future__ import annotations
 
+from datetime import datetime
 import logging
+from typing import Any
 
 from homeassistant.components.sensor import (
+    SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
@@ -81,26 +84,63 @@ TURF_RANKS = {
 }
 
 
+def _parse_turf_datetime(value: str | None) -> datetime | None:
+    """Parse ISO-8601 timestamps from Turf API (handles '+0000' and 'Z')."""
+    if not value or not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    if normalized.endswith("Z"):
+        normalized = f"{normalized[:-1]}+00:00"
+    elif len(normalized) >= 5 and normalized[-5] in ("+", "-") and normalized[-4:].isdigit():
+        normalized = f"{normalized[:-2]}:{normalized[-2:]}"
+    try:
+        return datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Sätt upp Turf-sensorer utifrån koordinatorer som initierats i __init__."""
-    # Hämta namnet som användaren skrev in vid installationen i Home Assistant
     turfname = config_entry.data.get("turfname")
-    entry_data = hass.data[DOMAIN][config_entry.entry_id]
+    domain_data = hass.data[DOMAIN]
+    entry_data = domain_data[config_entry.entry_id]
 
     user_coordinator = entry_data["user_coordinator"]
     zone_feed_coordinator = entry_data["zone_feed_coordinator"]
 
-    sensors = [
+    sensors: list[SensorEntity] = [
         TurfZonesSensor(user_coordinator, turfname),
         TurfPphSensor(user_coordinator, turfname),
         TurfRankSensor(user_coordinator, turfname),
         TurfPlaceSensor(user_coordinator, turfname),
+        TurfRoundPointsSensor(user_coordinator, turfname),
+        TurfTotalPointsSensor(user_coordinator, turfname),
+        TurfUniqueZonesSensor(user_coordinator, turfname),
+        TurfTotalTakesSensor(user_coordinator, turfname),
+        TurfBlockTimeSensor(user_coordinator, turfname),
+        TurfMedalsSensor(user_coordinator, turfname),
         TurfLatestZonesSensor(zone_feed_coordinator),
     ]
+
+    takeover_feed_coordinator = entry_data.get("takeover_feed_coordinator")
+    if takeover_feed_coordinator:
+        sensors.append(TurfPlayerTakeoverSensor(takeover_feed_coordinator, turfname))
+
+    rounds_coordinator = entry_data.get("rounds_coordinator")
+    if rounds_coordinator and not domain_data.get("round_sensor_added"):
+        domain_data["round_sensor_added"] = True
+        sensors.append(TurfRoundEndSensor(rounds_coordinator))
+
+    region_top_coordinator = entry_data.get("region_top_coordinator")
+    user_region = entry_data.get("user_region")
+    if region_top_coordinator and user_region:
+        sensors.append(
+            TurfRegionLeaderSensor(region_top_coordinator, user_coordinator, turfname, user_region)
+        )
 
     zone_owner_coordinator = entry_data.get("zone_owner_coordinator")
     watched_zones = entry_data.get("watched_zones", [])
@@ -114,6 +154,43 @@ async def async_setup_entry(
     sensors.append(TurfWatchedAreasZonesSensor(zone_feed_coordinator, turfname, watched_areas))
 
     async_add_entities(sensors)
+
+
+class _TurfUserFieldSensor(CoordinatorEntity, SensorEntity):
+    """Base sensor for a single numeric field from the user coordinator."""
+
+    _field: str
+    _default_value: Any = None
+
+    def __init__(
+        self,
+        coordinator,
+        turfname: str,
+        name_suffix: str,
+        unique_prefix: str,
+        unit: str | None,
+        icon: str,
+        state_class: str | None = SensorStateClass.MEASUREMENT,
+        device_class: str | None = None,
+    ) -> None:
+        super().__init__(coordinator)
+        self.turfname = turfname
+        self._attr_name = f"Turf {name_suffix} {turfname}"
+        self._attr_unique_id = f"{unique_prefix}_{turfname.lower()}"
+        if unit is not None:
+            self._attr_native_unit_of_measurement = unit
+        self._attr_icon = icon
+        if state_class is not None:
+            self._attr_state_class = state_class
+        if device_class is not None:
+            self._attr_device_class = device_class
+
+    @property
+    def native_value(self):
+        """Hämta värdet från koordinatorn."""
+        if self.coordinator.data:
+            return self.coordinator.data.get(self._field, self._default_value)
+        return None
 
 
 class TurfZonesSensor(CoordinatorEntity, SensorEntity):
@@ -137,25 +214,137 @@ class TurfZonesSensor(CoordinatorEntity, SensorEntity):
         return None
 
 
-class TurfPphSensor(CoordinatorEntity, SensorEntity):
+class TurfPphSensor(_TurfUserFieldSensor):
     """Sensor som visar hur många poäng per timme en Turf-spelare får just nu."""
 
+    _field = "pointsPerHour"
+    _default_value = 0
+
     def __init__(self, coordinator, turfname: str) -> None:
-        """Initiera sensorn."""
+        super().__init__(
+            coordinator,
+            turfname,
+            name_suffix="Points Per Hour",
+            unique_prefix="turf_pph",
+            unit="pph",
+            icon="mdi:speedometer",
+        )
+
+
+class TurfRoundPointsSensor(_TurfUserFieldSensor):
+    """Sensor som visar spelarens poäng i pågående omgång."""
+
+    _field = "points"
+    _default_value = 0
+
+    def __init__(self, coordinator, turfname: str) -> None:
+        super().__init__(
+            coordinator,
+            turfname,
+            name_suffix="Round Points",
+            unique_prefix="turf_points",
+            unit="pts",
+            icon="mdi:counter",
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        )
+
+
+class TurfTotalPointsSensor(_TurfUserFieldSensor):
+    """Sensor som visar spelarens totala livstidspoäng."""
+
+    _field = "totalPoints"
+    _default_value = 0
+
+    def __init__(self, coordinator, turfname: str) -> None:
+        super().__init__(
+            coordinator,
+            turfname,
+            name_suffix="Total Points",
+            unique_prefix="turf_total_points",
+            unit="pts",
+            icon="mdi:star-circle",
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        )
+
+
+class TurfUniqueZonesSensor(_TurfUserFieldSensor):
+    """Sensor som visar antal unika zoner spelaren har tagit."""
+
+    _field = "uniqueZonesTaken"
+    _default_value = 0
+
+    def __init__(self, coordinator, turfname: str) -> None:
+        super().__init__(
+            coordinator,
+            turfname,
+            name_suffix="Unique Zones",
+            unique_prefix="turf_unique_zones",
+            unit="zones",
+            icon="mdi:map-check",
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        )
+
+
+class TurfTotalTakesSensor(_TurfUserFieldSensor):
+    """Sensor som visar totalt antal zontagningar."""
+
+    _field = "taken"
+    _default_value = 0
+
+    def __init__(self, coordinator, turfname: str) -> None:
+        super().__init__(
+            coordinator,
+            turfname,
+            name_suffix="Total Takes",
+            unique_prefix="turf_total_takes",
+            unit="takes",
+            icon="mdi:flag-checkered",
+            state_class=SensorStateClass.TOTAL_INCREASING,
+        )
+
+
+class TurfBlockTimeSensor(_TurfUserFieldSensor):
+    """Sensor som visar spelarens aktuella blocktid i minuter."""
+
+    _field = "blocktime"
+    _default_value = None
+
+    def __init__(self, coordinator, turfname: str) -> None:
+        super().__init__(
+            coordinator,
+            turfname,
+            name_suffix="Block Time",
+            unique_prefix="turf_blocktime",
+            unit="min",
+            icon="mdi:timer-sand",
+            state_class=SensorStateClass.MEASUREMENT,
+            device_class=SensorDeviceClass.DURATION,
+        )
+
+
+class TurfMedalsSensor(CoordinatorEntity, SensorEntity):
+    """Sensor som visar hur många medaljer spelaren har låst upp."""
+
+    def __init__(self, coordinator, turfname: str) -> None:
         super().__init__(coordinator)
         self.turfname = turfname
-        self._attr_name = f"Turf Points Per Hour {turfname}"
-        self._attr_unique_id = f"turf_pph_{turfname.lower()}"
-        self._attr_native_unit_of_measurement = "pph"
-        self._attr_icon = "mdi:speedometer"
-        self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_name = f"Turf Medals {turfname}"
+        self._attr_unique_id = f"turf_medals_{turfname.lower()}"
+        self._attr_native_unit_of_measurement = "medals"
+        self._attr_icon = "mdi:medal"
+        self._attr_state_class = SensorStateClass.TOTAL_INCREASING
 
     @property
     def native_value(self):
-        """Hämta värdet från koordinatorn."""
         if self.coordinator.data:
-            return self.coordinator.data.get("pointsPerHour", 0)
+            return len(self.coordinator.data.get("medals", []))
         return None
+
+    @property
+    def extra_state_attributes(self):
+        if self.coordinator.data:
+            return {"medal_ids": self.coordinator.data.get("medals", [])}
+        return {}
 
 
 class TurfLatestZonesSensor(CoordinatorEntity, SensorEntity):
@@ -186,7 +375,6 @@ class TurfLatestZonesSensor(CoordinatorEntity, SensorEntity):
         data = self.coordinator.data
         if not data or not isinstance(data, list) or len(data) == 0:
             return {"new_zones": [], "count": 0}
-        # Bygg en snygg lista att ha i attributen för Home Assistant
         new_zones_list = []
         for item in data:
             z = item.get("zone", item)
@@ -322,6 +510,177 @@ class TurfWatchedAreasZonesSensor(CoordinatorEntity, SensorEntity):
         }
 
 
+class TurfPlayerTakeoverSensor(CoordinatorEntity, SensorEntity):
+    """Sensor som visar senaste zontagningen som berör spelaren (tagen eller förlorad)."""
+
+    def __init__(self, coordinator, turfname: str) -> None:
+        super().__init__(coordinator)
+        self.turfname = turfname
+        self._attr_name = f"Turf Last Takeover {turfname}"
+        self._attr_unique_id = f"turf_last_takeover_{turfname.lower()}"
+        self._attr_icon = "mdi:swap-horizontal-bold"
+        self._last_event: dict[str, Any] | None = None
+        self._recent_events: list[dict[str, Any]] = []
+
+    def _matching_events(self) -> list[dict[str, Any]]:
+        data = self.coordinator.data
+        if not data or not isinstance(data, list):
+            return []
+        player_lower = self.turfname.lower()
+        events: list[dict[str, Any]] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            current = item.get("currentOwner") or {}
+            previous = item.get("previousOwner") or {}
+            current_name = current.get("name", "")
+            previous_name = previous.get("name", "")
+
+            if current_name.lower() == player_lower:
+                event_type = "taken"
+            elif previous_name.lower() == player_lower:
+                event_type = "lost"
+            else:
+                continue
+
+            zone = item.get("zone") or {}
+            events.append({
+                "event_type": event_type,
+                "zone_name": zone.get("name", "Okänd zon"),
+                "current_owner": current_name,
+                "previous_owner": previous_name,
+                "time": item.get("time", ""),
+                "latitude": item.get("latitude"),
+                "longitude": item.get("longitude"),
+            })
+        return events
+
+    def _handle_coordinator_update(self) -> None:
+        matches = self._matching_events()
+        if matches:
+            self._last_event = matches[0]
+            self._recent_events = matches[:10]
+        super()._handle_coordinator_update()
+
+    @property
+    def native_value(self):
+        if not self._last_event:
+            return "Ingen aktivitet"
+        return self._last_event["zone_name"]
+
+    @property
+    def extra_state_attributes(self):
+        if not self._last_event:
+            return {"recent_events": []}
+        return {
+            **self._last_event,
+            "recent_events": self._recent_events,
+        }
+
+
+class TurfRoundEndSensor(CoordinatorEntity, SensorEntity):
+    """Sensor som visar när pågående Turf-omgång slutar."""
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_name = "Turf Current Round Ends"
+        self._attr_unique_id = "turf_round_end"
+        self._attr_icon = "mdi:calendar-clock"
+        self._attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    def _current_round(self) -> dict[str, Any] | None:
+        data = self.coordinator.data
+        if not data or not isinstance(data, list) or len(data) == 0:
+            return None
+        return data[0] if isinstance(data[0], dict) else None
+
+    @property
+    def native_value(self):
+        rnd = self._current_round()
+        if not rnd:
+            return None
+        return _parse_turf_datetime(rnd.get("end"))
+
+    @property
+    def extra_state_attributes(self):
+        rnd = self._current_round()
+        if not rnd:
+            return {}
+        return {
+            "round_number": rnd.get("number"),
+            "round_name": rnd.get("name"),
+            "round_start": rnd.get("start"),
+            "round_end": rnd.get("end"),
+        }
+
+
+class TurfRegionLeaderSensor(CoordinatorEntity, SensorEntity):
+    """Sensor som visar ledaren i spelarens region och poänggapet dit."""
+
+    def __init__(
+        self,
+        coordinator,
+        user_coordinator,
+        turfname: str,
+        region_name: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._user_coordinator = user_coordinator
+        self.turfname = turfname
+        self.region_name = region_name
+        self._attr_name = f"Turf Region Leader {turfname}"
+        self._attr_unique_id = f"turf_region_leader_{turfname.lower()}"
+        self._attr_icon = "mdi:crown"
+
+    @property
+    def native_value(self):
+        data = self.coordinator.data
+        if not data or not isinstance(data, list) or len(data) == 0:
+            return None
+        leader = data[0]
+        return leader.get("name") if isinstance(leader, dict) else None
+
+    @property
+    def extra_state_attributes(self):
+        data = self.coordinator.data
+        if not data or not isinstance(data, list) or len(data) == 0:
+            return {"region": self.region_name}
+
+        leader = data[0] if isinstance(data[0], dict) else {}
+        leader_points = leader.get("points", 0)
+        player_points = (
+            self._user_coordinator.data.get("points", 0)
+            if isinstance(self._user_coordinator.data, dict)
+            else 0
+        )
+
+        player_region_place = None
+        player_lower = self.turfname.lower()
+        top_players = []
+        for idx, user in enumerate(data[:10], start=1):
+            if not isinstance(user, dict):
+                continue
+            name = user.get("name", "")
+            if name.lower() == player_lower:
+                player_region_place = idx
+            top_players.append({
+                "place": idx,
+                "name": name,
+                "points": user.get("points", 0),
+                "pph": user.get("pointsPerHour", 0),
+            })
+
+        return {
+            "region": self.region_name,
+            "leader_points": leader_points,
+            "leader_pph": leader.get("pointsPerHour", 0),
+            "player_points": player_points,
+            "points_to_leader": max(0, leader_points - player_points),
+            "player_region_place": player_region_place,
+            "top_players": top_players,
+        }
+
+
 class TurfZoneOwnerSensor(CoordinatorEntity, SensorEntity):
     """Sensor som visar vem som äger en specifik Turf-zon."""
 
@@ -358,6 +717,10 @@ class TurfZoneOwnerSensor(CoordinatorEntity, SensorEntity):
             "longitude": zone.get("longitude"),
             "zone_name": zone.get("name"),
             "owned_by_player": owner_name == self.player_name,
+            "points_per_hour": zone.get("pointsPerHour"),
+            "takeover_points": zone.get("takeoverPoints"),
+            "date_last_taken": zone.get("dateLastTaken"),
+            "total_takeovers": zone.get("totalTakeovers"),
         }
 
 
