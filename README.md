@@ -289,11 +289,16 @@ title: 💬 Turf Regionchatt
 content: |-
   {% set msgs = state_attr('sensor.turf_region_chat_användarnamn', 'messages') %}
   {% if msgs %}
-    {% for m in msgs[:8] %}
-    * **{{ m.sender }}**: {{ m.message }} *({{ relative_time(as_datetime(m.time)) }} sedan)*
-    {% endfor %}
+  {%- for m in msgs[:8] %}
+  **{{ m.sender }}** · *för {{ relative_time(as_datetime(m.time)) }} sedan*
+  {{ m.message }}
+  {% if not loop.last %}
+
+  ---
+  {% endif %}
+  {%- endfor %}
   {% else %}
-    *Inga chattmeddelanden just nu.*
+  *Inga chattmeddelanden just nu.*
   {% endif %}
 ```
 
