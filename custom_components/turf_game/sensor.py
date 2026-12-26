@@ -137,8 +137,11 @@ async def async_setup_entry(
         TurfTotalTakesSensor(user_coordinator, turfname),
         TurfBlockTimeSensor(user_coordinator, turfname),
         TurfMedalsSensor(user_coordinator, turfname),
-        TurfLatestZonesSensor(zone_feed_coordinator),
     ]
+
+    if not domain_data.get("latest_zones_sensor_added"):
+        domain_data["latest_zones_sensor_added"] = True
+        sensors.append(TurfLatestZonesSensor(zone_feed_coordinator))
 
     takeover_feed_coordinator = entry_data.get("takeover_feed_coordinator")
     if takeover_feed_coordinator:

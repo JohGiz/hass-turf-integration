@@ -203,6 +203,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             domain_data.pop("takeover_feed_coordinator", None)
             domain_data.pop("rounds_coordinator", None)
             domain_data.pop("api_client", None)
+            domain_data.pop("round_sensor_added", None)
+            domain_data.pop("latest_zones_sensor_added", None)
     return unload_ok
 
 
