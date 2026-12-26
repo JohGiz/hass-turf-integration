@@ -12,7 +12,12 @@ Just nu stöder integrationen följande:
 - **Senaste zonerna:** Visar namnet på den allra senast skapade zonen. I sensorns attribut sparas en lista med de senaste zonerna och i vilken region de ligger.
 - **Bevakade regioner:** En sensor per konto som visar senast skapade zon i kontots bevakade regioner. Attributet `new_zones` innehåller alla matchande zoner från flödet, `watched_regions` visar vilka regioner som bevakas.
 - **Bevakade areor:** Samma som ovan men filtrerat på area istället för region.
-- **Zonägare:** Visar vem som för tillfället äger en specifik zon. Du väljer själv vilka zoner du vill bevaka – en sensor skapas automatiskt per zon. Sensorn har även attributen `latitude`, `longitude` och `owned_by_player` (sant/falskt beroende på om den konfigurerade spelaren äger zonen just nu).
+- **Zonägare:** Visar vem som för tillfället äger en specifik zon. Du väljer själv vilka zoner du vill bevaka – en sensor skapas automatiskt per zon. Sensorn har även attributen `latitude`, `longitude`, `owned_by_player`, `points_per_hour`, `takeover_points`, `date_last_taken` och `total_takeovers`.
+- **Live-karta (`binary_sensor`):** För varje bevakad zon skapas `binary_sensor.turf_zone_<zon>_owned` (`on` när du äger zonen, `off` annars) med koordinater för Home Assistants kartkort.
+- **Omgångs- & karriärstatistik:** Sensorer för `Round Points`, `Total Points`, `Unique Zones`, `Total Takes`, `Block Time` och `Medals` (med `total_increasing` för statistikgrafer).
+- **Senaste tagning:** Visar senaste zonen spelaren tagit eller förlorat via `/v5/feeds/takeover`.
+- **Omgångsslut & regional topplista:** Nedräkning till när nuvarande omgång slutar (`Turf Current Round Ends`) samt nuvarande etta och poänggap i din region (`Turf Region Leader`).
+- **Regionchatt & omnämnanden:** Visar senaste chattmeddelandet i din region (`Turf Region Chat`) samt varnar när någon nämner ditt spelarnamn i chatten (`Turf Chat Mentions`).
 
 *💡 Tips: Du kan lägga till flera spelare genom att skapa fler konfigurationer ("entries") under integrationen i Home Assistant! Varje spelare får sina egna sensorer för zoner och poäng per timme, medan listan för senaste zonerna delas.*
 
@@ -252,6 +257,90 @@ Notisen kan se ut så här om det finns nya zoner i två bevakade regioner:
 > Västra Götaland: Avenyn5
 
 *Varje Turf-konto får egna sensorer — om du har flera konton konfigurerade skapar du en separat automation per konto. Regionerna/areorna styrs enbart via integrationens konfiguration, ingen ändring i automationen behövs när du lägger till eller tar bort regioner.*
+
+## 🗺️ Live-karta med bevakade zoner
+
+Home Assistants inbyggda **Kartkort (Map card)** visar som standard initialerna från entitetens namn (t.ex. `TZK` för *Turf Zone Kristinestad*). För att istället visa **nuvarande ägare** eller **ägandestatus-ikon** direkt på markören använder du `label_mode`:
+
+- `label_mode: state` på `sensor.turf_zone_<zon>` visar **ägarens namn** direkt på markören.
+- `label_mode: attribute` + `attribute: current_owner` på `binary_sensor.turf_zone_<zon>_owned` visar också **ägarens namn**, samtidigt som entitetens tillstånd (`on`/`off`) visar om du äger zonen.
+- `label_mode: icon` på `binary_sensor.turf_zone_<zon>_owned` visar en bockikon när zonen är din och en varningsikon när någon annan tagit den.
+
+```yaml
+type: map
+title: 🗺️ Mina bevakade Turf-zoner
+entities:
+  - entity: sensor.turf_zone_dinzon1
+    label_mode: state
+  - entity: binary_sensor.turf_zone_dinzon2_owned
+    label_mode: attribute
+    attribute: current_owner
+  - entity: binary_sensor.turf_zone_dinzon3_owned
+    label_mode: icon
+```
+
+## 💬 Regionchatt & omnämnanden
+
+### Visa regionchatten på en Dashboard
+
+```yaml
+type: markdown
+title: 💬 Turf Regionchatt
+content: |-
+  {% set msgs = state_attr('sensor.turf_region_chat_användarnamn', 'messages') %}
+  {% if msgs %}
+    {% for m in msgs[:8] %}
+    * **{{ m.sender }}**: {{ m.message }} *({{ relative_time(as_datetime(m.time)) }} sedan)*
+    {% endfor %}
+  {% else %}
+    *Inga chattmeddelanden just nu.*
+  {% endif %}
+```
+
+### Automatisera notis när någon nämner dig i chatten
+
+```yaml
+alias: "Turf: Omnämnd i chatten"
+description: "Skickar en push-notis när någon skriver ditt spelarnamn i Turf-chatten."
+mode: single
+
+trigger:
+  - platform: state
+    entity_id: sensor.turf_chat_mentions_användarnamn
+condition:
+  - condition: template
+    value_template: "{{ state_attr('sensor.turf_chat_mentions_användarnamn', 'new_mentions_count') | int(0) > 0 }}"
+action:
+  - service: notify.mobile_app_din_telefon
+    data:
+      title: "💬 {{ state_attr('sensor.turf_chat_mentions_användarnamn', 'sender') }} nämnde dig i Turf!"
+      message: "{{ state_attr('sensor.turf_chat_mentions_användarnamn', 'message') }}"
+```
+
+## 🏆 Omgång, topplista & statistik på Dashboard
+
+```yaml
+type: entities
+title: "🏆 Omgång & Topplista"
+show_header_toggle: false
+entities:
+  - entity: sensor.turf_current_round_ends
+    name: Omgången slutar
+  - entity: sensor.turf_round_points_användarnamn
+    name: Omgångspoäng
+  - entity: sensor.turf_region_leader_användarnamn
+    name: Ledare i regionen
+  - entity: sensor.turf_unique_zones_användarnamn
+    name: Unika zoner
+  - entity: sensor.turf_total_takes_användarnamn
+    name: Totala tagningar
+  - entity: sensor.turf_block_time_användarnamn
+    name: Blocktid
+  - entity: sensor.turf_medals_användarnamn
+    name: Medaljer
+```
+
+*(Tips: På `sensor.turf_region_leader_användarnamn` finns även attributen `points_to_leader`, `player_region_place` och `top_players` om du vill bygga ett eget topplistekort i Markdown.)*
 
 ## 🐞 Felsökning
 
