@@ -1,9 +1,10 @@
 """Platform for sensor integration."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -82,6 +83,19 @@ TURF_RANKS = {
     59: "Turf Titan",
     60: "Turfalicious",
 }
+
+
+def _compute_round_end(start_dt: datetime) -> datetime:
+    """Compute Turf round end (first Sunday of the next month at 12:00 Europe/Stockholm)."""
+    stockholm = ZoneInfo("Europe/Stockholm")
+    local_start = start_dt.astimezone(stockholm)
+    if local_start.month == 12:
+        year, month = local_start.year + 1, 1
+    else:
+        year, month = local_start.year, local_start.month + 1
+    first_of_next = datetime(year, month, 1, 12, 0, tzinfo=stockholm)
+    days_until_sunday = (6 - first_of_next.weekday()) % 7
+    return first_of_next + timedelta(days=days_until_sunday)
 
 
 def _parse_turf_datetime(value: str | None) -> datetime | None:
@@ -594,24 +608,36 @@ class TurfRoundEndSensor(CoordinatorEntity, SensorEntity):
             return None
         return data[0] if isinstance(data[0], dict) else None
 
-    @property
-    def native_value(self):
+    def _round_end_dt(self) -> datetime | None:
         rnd = self._current_round()
         if not rnd:
             return None
-        return _parse_turf_datetime(rnd.get("end"))
+        end_dt = _parse_turf_datetime(rnd.get("end"))
+        if end_dt is not None:
+            return end_dt
+        start_dt = _parse_turf_datetime(rnd.get("start"))
+        if start_dt is not None:
+            return _compute_round_end(start_dt)
+        return None
+
+    @property
+    def native_value(self):
+        return self._round_end_dt()
 
     @property
     def extra_state_attributes(self):
         rnd = self._current_round()
         if not rnd:
             return {}
-        return {
-            "round_number": rnd.get("number"),
+        end_dt = self._round_end_dt()
+        attrs: dict[str, Any] = {
             "round_name": rnd.get("name"),
             "round_start": rnd.get("start"),
-            "round_end": rnd.get("end"),
+            "round_end": rnd.get("end") or (end_dt.isoformat() if end_dt else None),
         }
+        if rnd.get("number") is not None:
+            attrs["round_number"] = rnd.get("number")
+        return attrs
 
 
 class TurfRegionLeaderSensor(CoordinatorEntity, SensorEntity):

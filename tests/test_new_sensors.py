@@ -121,6 +121,20 @@ def test_round_end_sensor_parses_iso_timestamp():
     assert sensor.extra_state_attributes["round_name"] == "December"
 
 
+def test_round_end_sensor_computes_end_when_v5_omits_it():
+    rounds = [{"name": "December", "start": "2026-12-06T11:00:00+0000"}]
+    coord = FakeCoordinator(data=rounds)
+    sensor = TurfRoundEndSensor(coord)
+
+    assert sensor.native_value.astimezone(timezone.utc) == datetime(
+        2027, 1, 3, 11, 0, tzinfo=timezone.utc
+    )
+    attrs = sensor.extra_state_attributes
+    assert attrs["round_name"] == "December"
+    assert attrs["round_end"] == "2027-01-03T12:00:00+01:00"
+    assert "round_number" not in attrs
+
+
 def test_region_leader_sensor_computes_gap_and_place():
     top_users = [
         {"name": "KingTurf", "points": 50000, "pointsPerHour": 120},
